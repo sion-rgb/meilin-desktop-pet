@@ -1,0 +1,7 @@
+*.png binary
+*.gif binary
+*.ico binary
+*.cs text eol=lf
+*.ps1 text eol=crlf
+*.py text eol=lf
+*.md text eol=lf

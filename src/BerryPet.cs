@@ -1,0 +1,498 @@
+using System;
+using System.ComponentModel;
+using System.Diagnostics;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.IO;
+using System.Reflection;
+using System.Runtime.InteropServices;
+using System.Threading;
+using System.Windows.Forms;
+
+[assembly: AssemblyTitle("莓鈴桌面寵物")]
+[assembly: AssemblyProduct("莓鈴")]
+[assembly: AssemblyDescription("會眨眼、揮手和打瞌睡的草莓少女")]
+[assembly: AssemblyVersion("1.0.0.0")]
+
+namespace BerryPet
+{
+    internal static class Program
+    {
+        internal const string Title = "莓鈴桌面寵物";
+
+        [STAThread]
+        private static void Main()
+        {
+            bool first;
+            using (var singleInstance = new Mutex(false, @"Local\Meilin.BerryPet.0F8D6A98", out first))
+            {
+                if (!first)
+                {
+                    IntPtr existing = Native.FindWindow(null, Title);
+                    if (existing != IntPtr.Zero)
+                        Native.PostMessage(existing, Native.RecallPet, IntPtr.Zero, IntPtr.Zero);
+                    return;
+                }
+                Application.EnableVisualStyles();
+                Application.SetCompatibleTextRenderingDefault(false);
+                try
+                {
+                    using (var pet = new PetWindow())
+                        Application.Run(pet);
+                }
+                catch (Exception error)
+                {
+                    MessageBox.Show("莓鈴暫時無法開啟。\n" + error.Message, Title,
+                                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
+        }
+
+        internal static Stream Resource(string name)
+        {
+            Stream stream = Assembly.GetExecutingAssembly().GetManifestResourceStream(name);
+            if (stream == null)
+                throw new InvalidDataException("找不到內建素材 " + name);
+            return stream;
+        }
+    }
+
+    internal sealed class GifClip : IDisposable
+    {
+        private readonly Stream source;
+        private readonly Image image;
+        private readonly int[] ends;
+        private int selected = -1;
+
+        internal GifClip(string name)
+        {
+            source = Program.Resource(name);
+            image = Image.FromStream(source);
+            int count = image.GetFrameCount(FrameDimension.Time);
+            byte[] delays = image.GetPropertyItem(0x5100).Value;
+            ends = new int[count];
+            int total = 0;
+            for (int i = 0; i < count; i++)
+            {
+                total += Math.Max(20, BitConverter.ToInt32(delays, 4 * i) * 10);
+                ends[i] = total;
+            }
+        }
+
+        internal int Duration { get { return ends[ends.Length - 1]; } }
+        internal Size CanvasSize { get { return image.Size; } }
+
+        internal int FrameAt(int time, out int remaining)
+        {
+            int index = Array.BinarySearch(ends, time + 1);
+            if (index < 0) index = ~index;
+            remaining = ends[index] - time;
+            return index;
+        }
+
+        internal Image Select(int index)
+        {
+            if (selected != index)
+            {
+                image.SelectActiveFrame(FrameDimension.Time, index);
+                selected = index;
+            }
+            return image;
+        }
+
+        public void Dispose()
+        {
+            image.Dispose();
+            source.Dispose();
+        }
+    }
+
+    internal sealed class PetWindow : Form
+    {
+        private readonly GifClip idle = new GifClip("idle.gif");
+        private readonly GifClip hello = new GifClip("hello.gif");
+        private readonly GifClip sleep = new GifClip("sleep.gif");
+        private readonly Stopwatch clock = new Stopwatch();
+        private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
+        private readonly ContextMenuStrip menu = new ContextMenuStrip();
+        private readonly NotifyIcon tray = new NotifyIcon();
+        private readonly ToolStripMenuItem napItem = new ToolStripMenuItem();
+        private readonly ToolStripMenuItem pinItem = new ToolStripMenuItem("保持置頂");
+        private readonly ToolStripMenuItem sizeMenu = new ToolStripMenuItem("寵物大小");
+        private readonly Icon petIcon;
+        private readonly Font menuFont = new Font("Microsoft JhengHei UI", 10f);
+        private readonly int[] logicalHeights = { 190, 258, 338 };
+        private LayerSurface surface;
+        private GifClip active;
+        private int painted = -1;
+        private int sizeChoice = 1;
+        private int dpi;
+        private bool ready;
+        private bool pressed;
+        private bool dragging;
+        private bool disposed;
+        private Point pressScreen, pressWindow;
+
+        internal PetWindow()
+        {
+            Text = Program.Title;
+            AutoScaleMode = AutoScaleMode.None;
+            FormBorderStyle = FormBorderStyle.None;
+            StartPosition = FormStartPosition.Manual;
+            ShowInTaskbar = false;
+            TopMost = true;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            Cursor = Cursors.Hand;
+            using (Stream art = Program.Resource("berry.ico"))
+            using (var loaded = new Icon(art, 32, 32))
+                petIcon = (Icon)loaded.Clone();
+            Icon = petIcon;
+            BuildMenu();
+            tray.Icon = petIcon;
+            tray.Text = "莓鈴｜點一下揮手，按住拖動";
+            tray.ContextMenuStrip = menu;
+            tray.MouseDoubleClick += delegate(object sender, MouseEventArgs e)
+            {
+                if (e.Button == MouseButtons.Left) Recall();
+            };
+            timer.Tick += delegate { RenderFrame(); };
+            DockAtCorner(Screen.FromPoint(Cursor.Position));
+        }
+
+        protected override CreateParams CreateParams
+        {
+            get
+            {
+                CreateParams p = base.CreateParams;
+                p.ExStyle |= Native.Layered | Native.ToolWindow | Native.NoActivate;
+                return p;
+            }
+        }
+
+        protected override bool ShowWithoutActivation { get { return true; } }
+        protected override void OnPaintBackground(PaintEventArgs e) { }
+        protected override void OnPaint(PaintEventArgs e) { }
+
+        private void BuildMenu()
+        {
+            menu.Font = menuFont;
+            menu.ShowImageMargin = false;
+            menu.ShowCheckMargin = true;
+            var greet = new ToolStripMenuItem("揮揮手");
+            greet.Click += delegate { Play(hello); };
+            napItem.Click += delegate { Play(active == sleep ? hello : sleep); };
+            string[] labels = { "小巧", "標準", "放大" };
+            for (int i = 0; i < labels.Length; i++)
+            {
+                int choice = i;
+                var item = new ToolStripMenuItem(labels[i]);
+                item.Click += delegate { ResizePet(choice); };
+                sizeMenu.DropDownItems.Add(item);
+            }
+            pinItem.Click += delegate { TopMost = !TopMost; };
+            var home = new ToolStripMenuItem("回到螢幕右下角");
+            home.Click += delegate { Recall(); };
+            var exit = new ToolStripMenuItem("離開");
+            exit.Click += delegate { Close(); };
+            menu.Items.AddRange(new ToolStripItem[] { greet, napItem, new ToolStripSeparator(),
+                sizeMenu, pinItem, home, new ToolStripSeparator(), exit });
+            menu.Opening += delegate
+            {
+                napItem.Text = active == sleep ? "叫醒莓鈴" : "小睡一下";
+                pinItem.Checked = TopMost;
+                for (int i = 0; i < sizeMenu.DropDownItems.Count; i++)
+                    ((ToolStripMenuItem)sizeMenu.DropDownItems[i]).Checked = (i == sizeChoice);
+            };
+        }
+
+        protected override void OnShown(EventArgs e)
+        {
+            base.OnShown(e);
+            ready = true;
+            tray.Visible = true;
+            Play(hello);
+        }
+
+        private void Play(GifClip clip)
+        {
+            active = clip;
+            painted = -1;
+            clock.Restart();
+            if (ready) RenderFrame();
+        }
+
+        private void RenderFrame()
+        {
+            if (!ready || disposed || !IsHandleCreated || active == null) return;
+            long elapsed = clock.ElapsedMilliseconds;
+            if (active == hello && elapsed >= hello.Duration)
+            {
+                active = idle;
+                clock.Restart();
+                elapsed = 0;
+                painted = -1;
+            }
+            int remaining;
+            int index = active.FrameAt((int)(elapsed % active.Duration), out remaining);
+            if (surface == null || surface.Size != ClientSize)
+            {
+                if (surface != null) surface.Dispose();
+                surface = new LayerSurface(ClientSize);
+                painted = -1;
+            }
+            if (painted != index)
+            {
+                surface.Present(Handle, Location, active.Select(index));
+                painted = index;
+            }
+            timer.Interval = Math.Max(16, remaining - (int)(clock.ElapsedMilliseconds - elapsed));
+            timer.Start();
+        }
+
+        private Size ScaledSize(int atDpi)
+        {
+            int height = (int)Math.Round(logicalHeights[sizeChoice] * atDpi / 96.0);
+            Size source = idle.CanvasSize;
+            return new Size((int)Math.Round(source.Width * (double)height / source.Height), height);
+        }
+
+        private static Point Constrain(Point location, Size size, Rectangle work)
+        {
+            return new Point(Math.Max(work.Left, Math.Min(location.X, work.Right - size.Width)),
+                             Math.Max(work.Top, Math.Min(location.Y, work.Bottom - size.Height)));
+        }
+
+        private void DockAtCorner(Screen screen)
+        {
+            Rectangle work = screen.WorkingArea;
+            dpi = Native.DpiAt(new Point(work.Left + work.Width/2, work.Top + work.Height/2));
+            Size desired = ScaledSize(dpi);
+            int gap = (int)Math.Round(6 * dpi / 96.0);
+            Point pos = Constrain(new Point(work.Right - desired.Width - gap, work.Bottom - desired.Height - gap),
+                                  desired, work);
+            Bounds = new Rectangle(pos, desired);
+        }
+
+        private void Recall()
+        {
+            DockAtCorner(Screen.FromPoint(Cursor.Position));
+            Play(hello);
+        }
+
+        private void ResizePet(int choice)
+        {
+            sizeChoice = choice;
+            Rectangle old = Bounds;
+            Screen screen = Screen.FromRectangle(old);
+            Size desired = ScaledSize(dpi);
+            Point anchored = new Point(old.Left + (old.Width-desired.Width)/2, old.Bottom-desired.Height);
+            Bounds = new Rectangle(Constrain(anchored, desired, screen.WorkingArea), desired);
+            painted = -1;
+            RenderFrame();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            pressScreen = PointToScreen(e.Location);
+            pressWindow = Location;
+            pressed = true;
+            dragging = false;
+            Capture = true;
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (!pressed) return;
+            Point screen = PointToScreen(e.Location);
+            int dx = screen.X-pressScreen.X, dy = screen.Y-pressScreen.Y;
+            if (!dragging && Math.Abs(dx) < Math.Max(2, SystemInformation.DragSize.Width/2) &&
+                Math.Abs(dy) < Math.Max(2, SystemInformation.DragSize.Height/2)) return;
+            dragging = true;
+            Location = new Point(pressWindow.X + dx, pressWindow.Y + dy);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Right)
+            {
+                menu.Show(this, e.Location);
+                return;
+            }
+            if (e.Button != MouseButtons.Left || !pressed) return;
+            bool moved = dragging;
+            Point screenPoint = PointToScreen(e.Location);
+            pressed = false;
+            dragging = false;
+            Capture = false;
+            if (moved)
+                Location = Constrain(Location, Size, Screen.FromPoint(screenPoint).WorkingArea);
+            else
+                Play(hello);
+        }
+
+        protected override void OnMouseCaptureChanged(EventArgs e)
+        {
+            base.OnMouseCaptureChanged(e);
+            if (!Capture) pressed = false;
+        }
+
+        protected override void WndProc(ref Message message)
+        {
+            if (message.Msg == Native.RecallPet && ready)
+            {
+                Recall();
+                return;
+            }
+            if (message.Msg == Native.DpiChanged && ready)
+            {
+                dpi = (int)(message.WParam.ToInt64() & 0xffff);
+                var rect = (Native.Rect)Marshal.PtrToStructure(message.LParam, typeof(Native.Rect));
+                Size size = ScaledSize(dpi);
+                Bounds = new Rectangle(new Point(rect.Left, rect.Top), size);
+                painted = -1;
+                RenderFrame();
+                return;
+            }
+            base.WndProc(ref message);
+            if ((message.Msg == Native.DisplayChange || message.Msg == Native.SettingChange) && ready && !pressed)
+            {
+                Rectangle work = Screen.FromRectangle(Bounds).WorkingArea;
+                Location = Constrain(Location, Size, work);
+            }
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing && !disposed)
+            {
+                disposed = true;
+                ready = false;
+                timer.Stop();
+                timer.Dispose();
+                tray.Visible = false;
+                tray.Dispose();
+                menu.Dispose();
+                menuFont.Dispose();
+                if (surface != null) surface.Dispose();
+                idle.Dispose();
+                hello.Dispose();
+                sleep.Dispose();
+                petIcon.Dispose();
+            }
+            base.Dispose(disposing);
+        }
+    }
+
+    // A 32-bit premultiplied DIB gives Windows the real alpha silhouette.
+    // Pixels outside it pass mouse input directly to the underlying window.
+    internal sealed class LayerSurface : IDisposable
+    {
+        private IntPtr dc, dib, oldObject;
+        private Bitmap bitmap;
+        private Graphics graphics;
+        internal Size Size { get; private set; }
+
+        internal LayerSurface(Size size)
+        {
+            Size = size;
+            try
+            {
+                dc = Native.CreateCompatibleDC(IntPtr.Zero);
+                if (dc == IntPtr.Zero) throw new Win32Exception();
+                var header = new Native.BitmapHeader();
+                header.HeaderSize = (uint)Marshal.SizeOf(typeof(Native.BitmapHeader));
+                header.Width = size.Width;
+                header.Height = -size.Height;
+                header.Planes = 1;
+                header.Bits = 32;
+                IntPtr pixels;
+                dib = Native.CreateDIBSection(dc, ref header, 0, out pixels, IntPtr.Zero, 0);
+                if (dib == IntPtr.Zero || pixels == IntPtr.Zero) throw new Win32Exception();
+                oldObject = Native.SelectObject(dc, dib);
+                if (oldObject == IntPtr.Zero || oldObject == new IntPtr(-1)) throw new Win32Exception();
+                bitmap = new Bitmap(size.Width, size.Height, size.Width*4, PixelFormat.Format32bppPArgb, pixels);
+                graphics = Graphics.FromImage(bitmap);
+                graphics.CompositingMode = CompositingMode.SourceCopy;
+                graphics.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                graphics.PixelOffsetMode = PixelOffsetMode.Half;
+            }
+            catch
+            {
+                Dispose();
+                throw;
+            }
+        }
+
+        internal void Present(IntPtr window, Point position, Image frame)
+        {
+            graphics.DrawImage(frame, new Rectangle(Point.Empty, Size), 0, 0, frame.Width, frame.Height, GraphicsUnit.Pixel);
+            graphics.Flush(FlushIntention.Sync);
+            var origin = new Point();
+            var size = Size;
+            var alpha = new Native.Blend { SourceConstantAlpha = 255, AlphaFormat = 1 };
+            if (!Native.UpdateLayeredWindow(window, IntPtr.Zero, ref position, ref size, dc, ref origin, 0, ref alpha, 2))
+                throw new Win32Exception();
+        }
+
+        public void Dispose()
+        {
+            if (graphics != null) { graphics.Dispose(); graphics = null; }
+            if (bitmap != null) { bitmap.Dispose(); bitmap = null; }
+            if (dc != IntPtr.Zero && oldObject != IntPtr.Zero && oldObject != new IntPtr(-1))
+                Native.SelectObject(dc, oldObject);
+            if (dib != IntPtr.Zero) { Native.DeleteObject(dib); dib = IntPtr.Zero; }
+            if (dc != IntPtr.Zero) { Native.DeleteDC(dc); dc = IntPtr.Zero; }
+        }
+    }
+
+    internal static class Native
+    {
+        internal const int Layered = 0x80000, ToolWindow = 0x80, NoActivate = 0x08000000;
+        internal const int RecallPet = 0x8000 + 179, DpiChanged = 0x2E0, DisplayChange = 0x7E, SettingChange = 0x1A;
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct Rect { internal int Left, Top, Right, Bottom; }
+        [StructLayout(LayoutKind.Sequential, Pack=1)]
+        internal struct Blend { internal byte BlendOp, Flags, SourceConstantAlpha, AlphaFormat; }
+        [StructLayout(LayoutKind.Sequential)]
+        internal struct BitmapHeader
+        {
+            internal uint HeaderSize;
+            internal int Width, Height;
+            internal ushort Planes, Bits;
+            internal uint Compression, ImageSize;
+            internal int XPelsPerMeter, YPelsPerMeter;
+            internal uint ColorsUsed, ColorsImportant;
+        }
+
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)] internal static extern IntPtr FindWindow(string cls, string title);
+        [DllImport("user32.dll", CharSet=CharSet.Unicode)] internal static extern bool PostMessage(IntPtr h, int m, IntPtr w, IntPtr l);
+        [DllImport("user32.dll", SetLastError=true)] internal static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dstDc, ref Point dst, ref Size size, IntPtr srcDc, ref Point src, uint key, ref Blend blend, uint flags);
+        [DllImport("gdi32.dll", SetLastError=true)] internal static extern IntPtr CreateCompatibleDC(IntPtr dc);
+        [DllImport("gdi32.dll", SetLastError=true)] internal static extern IntPtr CreateDIBSection(IntPtr dc, ref BitmapHeader info, uint colors, out IntPtr bits, IntPtr section, uint offset);
+        [DllImport("gdi32.dll", SetLastError=true)] internal static extern IntPtr SelectObject(IntPtr dc, IntPtr obj);
+        [DllImport("gdi32.dll")] internal static extern bool DeleteObject(IntPtr obj);
+        [DllImport("gdi32.dll")] internal static extern bool DeleteDC(IntPtr dc);
+        [DllImport("user32.dll")] private static extern IntPtr MonitorFromPoint(Point pt, uint flags);
+        [DllImport("shcore.dll")] private static extern int GetDpiForMonitor(IntPtr monitor, int kind, out uint x, out uint y);
+
+        internal static int DpiAt(Point point)
+        {
+            try
+            {
+                uint x, y;
+                if (GetDpiForMonitor(MonitorFromPoint(point, 2), 0, out x, out y) == 0 && x > 0)
+                    return (int)x;
+            }
+            catch (DllNotFoundException) { }
+            catch (EntryPointNotFoundException) { }
+            using (Graphics screen = Graphics.FromHwnd(IntPtr.Zero))
+                return (int)Math.Round(screen.DpiX);
+        }
+    }
+}
