@@ -2,7 +2,7 @@
 
 莓鈴是個戴草莓貝雷帽的小姑娘。她會說日語、眨眼、揮手、害羞、跳舞和散步，還會對你的觸碰和拖動作出反應。
 
-**[下載 Windows 桌面寵物](https://github.com/sion-rgb/meilin-desktop-pet/releases/latest/download/Meilin-Desktop-Pet.exe)**　·　[下載透明動畫 GIF](https://github.com/sion-rgb/meilin-desktop-pet/releases/latest/download/Meilin.gif)
+**[itch.io 免費下載](https://sion-rgb.itch.io/meilin-desktop-pet)**　·　[GitHub 下載 Windows 版](https://github.com/sion-rgb/meilin-desktop-pet/releases/latest/download/Meilin-Desktop-Pet.exe)　·　[下載透明動畫 GIF](https://github.com/sion-rgb/meilin-desktop-pet/releases/latest/download/Meilin.gif)
 
 ![莓鈴揮手、害羞、跳舞和散步的循環動畫](https://github.com/sion-rgb/meilin-desktop-pet/releases/download/v1.1.0/Meilin.gif)
 
