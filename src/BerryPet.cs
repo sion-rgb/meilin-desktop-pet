@@ -12,8 +12,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("莓鈴桌面寵物")]
 [assembly: AssemblyProduct("莓鈴")]
-[assembly: AssemblyDescription("會揮手、跳舞、散步和打瞌睡的草莓少女")]
-[assembly: AssemblyVersion("1.1.0.0")]
+[assembly: AssemblyDescription("會說日語、揮手、跳舞和散步的草莓少女")]
+[assembly: AssemblyVersion("1.2.0.0")]
 
 namespace BerryPet
 {
@@ -181,6 +181,7 @@ namespace BerryPet
         private readonly Stopwatch clock = new Stopwatch();
         private readonly Stopwatch lifetime = Stopwatch.StartNew();
         private readonly Random random = new Random();
+        private readonly PetAudio audio = new PetAudio();
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
         private readonly NotifyIcon tray = new NotifyIcon();
@@ -188,6 +189,10 @@ namespace BerryPet
         private readonly ToolStripMenuItem pinItem = new ToolStripMenuItem("保持置頂");
         private readonly ToolStripMenuItem sizeMenu = new ToolStripMenuItem("寵物大小");
         private readonly ToolStripMenuItem autoItem = new ToolStripMenuItem("自由活動");
+        private readonly ToolStripMenuItem voiceItem = new ToolStripMenuItem("日語語音");
+        private readonly ToolStripMenuItem effectsItem = new ToolStripMenuItem("互動音效");
+        private readonly ToolStripMenuItem autoVoiceItem = new ToolStripMenuItem("自動說話");
+        private readonly ToolStripMenuItem volumeMenu = new ToolStripMenuItem("音量");
         private readonly Icon petIcon;
         private readonly Font menuFont = new Font("Microsoft JhengHei UI", 10f);
         private readonly int[] logicalHeights = { 190, 258, 338 };
@@ -205,6 +210,8 @@ namespace BerryPet
         private int lastClickTime;
         private Point lastClickPosition;
         private long nextActivity;
+        private long nextAutomaticSpeech;
+        private long lastInteraction;
         private int walkStart, walkEnd, walkDuration;
         private Point pressScreen, pressWindow;
 
@@ -232,6 +239,7 @@ namespace BerryPet
                 if (e.Button == MouseButtons.Left) Recall();
             };
             timer.Tick += delegate { RenderFrame(); };
+            ScheduleAutomaticSpeech(false);
             DockAtCorner(Screen.FromPoint(Cursor.Position));
         }
 
@@ -255,14 +263,18 @@ namespace BerryPet
             menu.ShowImageMargin = false;
             menu.ShowCheckMargin = true;
             var greet = new ToolStripMenuItem("揮揮手");
-            greet.Click += delegate { Play(hello); };
+            greet.Click += delegate { Respond(hello, "hello"); };
             var petHead = new ToolStripMenuItem("摸摸頭");
-            petHead.Click += delegate { Play(love); };
+            petHead.Click += delegate { Respond(love, "love"); };
             var doDance = new ToolStripMenuItem("跳跳舞");
-            doDance.Click += delegate { Play(dance); };
+            doDance.Click += delegate { Respond(dance, "dance"); };
             var takeWalk = new ToolStripMenuItem("散散步");
-            takeWalk.Click += delegate { StartWalk(); };
-            napItem.Click += delegate { Play(active == sleep ? hello : sleep); };
+            takeWalk.Click += delegate { StartWalk(false); };
+            napItem.Click += delegate
+            {
+                if (active == sleep) Respond(hello, "wake");
+                else Respond(sleep, "sleep");
+            };
             autoItem.Click += delegate
             {
                 autoActivities = !autoActivities;
@@ -277,21 +289,42 @@ namespace BerryPet
                 item.Click += delegate { ResizePet(choice); };
                 sizeMenu.DropDownItems.Add(item);
             }
+            voiceItem.Click += delegate { audio.ToggleVoice(); };
+            effectsItem.Click += delegate { audio.ToggleEffects(); };
+            autoVoiceItem.Click += delegate { audio.ToggleAutomaticSpeech(); };
+            int[] volumes = { 35, 65, 100 };
+            string[] volumeLabels = { "小聲", "適中", "大聲" };
+            for (int i = 0; i < volumes.Length; i++)
+            {
+                int volume = volumes[i];
+                var item = new ToolStripMenuItem(volumeLabels[i]);
+                item.Click += delegate { audio.SetVolume(volume); };
+                volumeMenu.DropDownItems.Add(item);
+            }
+            var soundMenu = new ToolStripMenuItem("聲音設定");
+            soundMenu.DropDownItems.AddRange(new ToolStripItem[] {
+                voiceItem, effectsItem, autoVoiceItem, new ToolStripSeparator(), volumeMenu });
             pinItem.Click += delegate { TopMost = !TopMost; };
             var home = new ToolStripMenuItem("回到螢幕右下角");
             home.Click += delegate { Recall(); };
             var exit = new ToolStripMenuItem("離開");
             exit.Click += delegate { Close(); };
             menu.Items.AddRange(new ToolStripItem[] { greet, petHead, doDance, takeWalk, napItem,
-                new ToolStripSeparator(), autoItem, sizeMenu, pinItem, home, new ToolStripSeparator(), exit });
+                new ToolStripSeparator(), autoItem, soundMenu, sizeMenu, pinItem, home, new ToolStripSeparator(), exit });
             menu.Opening += delegate
             {
+                RememberInteraction();
                 if (active == walk) Play(idle);
                 napItem.Text = active == sleep ? "叫醒莓鈴" : "小睡一下";
                 pinItem.Checked = TopMost;
                 autoItem.Checked = autoActivities;
+                voiceItem.Checked = audio.VoiceEnabled;
+                effectsItem.Checked = audio.EffectsEnabled;
+                autoVoiceItem.Checked = audio.AutomaticSpeech;
                 for (int i = 0; i < sizeMenu.DropDownItems.Count; i++)
                     ((ToolStripMenuItem)sizeMenu.DropDownItems[i]).Checked = (i == sizeChoice);
+                for (int i = 0; i < volumes.Length; i++)
+                    ((ToolStripMenuItem)volumeMenu.DropDownItems[i]).Checked = (volumes[i] == audio.Volume);
             };
         }
 
@@ -300,7 +333,13 @@ namespace BerryPet
             base.OnShown(e);
             ready = true;
             tray.Visible = true;
-            Play(hello);
+            Respond(hello, "hello");
+        }
+
+        private void Respond(GifClip clip, string message)
+        {
+            Play(clip);
+            audio.React(message, false);
         }
 
         private void Play(GifClip clip)
@@ -317,7 +356,29 @@ namespace BerryPet
             nextActivity = lifetime.ElapsedMilliseconds + random.Next(11000, 19001);
         }
 
-        private void StartWalk()
+        private void ScheduleAutomaticSpeech(bool afterSpeech)
+        {
+            nextAutomaticSpeech = lifetime.ElapsedMilliseconds +
+                (afterSpeech ? random.Next(60000, 100001) : random.Next(30000, 45001));
+        }
+
+        private void RememberInteraction()
+        {
+            lastInteraction = lifetime.ElapsedMilliseconds;
+            ScheduleAutomaticSpeech(false);
+        }
+
+        private void MaybeSpeakAutomatically(string message)
+        {
+            long now = lifetime.ElapsedMilliseconds;
+            if (!audio.AutomaticSpeech || !audio.VoiceEnabled || pressed || menu.Visible ||
+                now < nextAutomaticSpeech || now - lastInteraction < 15000) return;
+            if (message == "idle" && now - lastInteraction >= 90000) message = "idle_long";
+            audio.React(message, true);
+            ScheduleAutomaticSpeech(true);
+        }
+
+        private void StartWalk(bool automatic)
         {
             Rectangle work = Screen.FromRectangle(Bounds).WorkingArea;
             int minX = work.Left;
@@ -330,11 +391,14 @@ namespace BerryPet
             walkEnd = Math.Max(minX, Math.Min(maxX, walkStart + direction * distance));
             if (Math.Abs(walkEnd-walkStart) < 10)
             {
-                Play(dance);
+                if (automatic) { Play(dance); MaybeSpeakAutomatically("dance"); }
+                else Respond(dance, "dance");
                 return;
             }
             walkDuration = Math.Max(900, (int)(1000.0 * Math.Abs(walkEnd-walkStart) / (55.0 * dpi / 96.0)));
             Play(walk);
+            if (automatic) MaybeSpeakAutomatically("walk");
+            else audio.React("walk", false);
         }
 
         private void RenderFrame()
@@ -361,10 +425,15 @@ namespace BerryPet
                      lifetime.ElapsedMilliseconds >= nextActivity)
             {
                 int activity = random.Next(3);
-                if (activity == 0) StartWalk();
-                else Play(activity == 1 ? dance : love);
+                if (activity == 0) StartWalk(true);
+                else
+                {
+                    Play(activity == 1 ? dance : love);
+                    MaybeSpeakAutomatically(activity == 1 ? "dance" : "love");
+                }
                 return;
             }
+            if (active == idle) MaybeSpeakAutomatically("idle");
             int remaining;
             int index = active.FrameAt((int)(elapsed % active.Duration), out remaining);
             if (surface == null || surface.Size != ClientSize)
@@ -409,7 +478,8 @@ namespace BerryPet
         private void Recall()
         {
             DockAtCorner(Screen.FromPoint(Cursor.Position));
-            Play(hello);
+            RememberInteraction();
+            Respond(hello, "hello");
         }
 
         private void ResizePet(int choice)
@@ -428,6 +498,7 @@ namespace BerryPet
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
+            RememberInteraction();
             if (active == walk) Play(idle);
             pressScreen = PointToScreen(e.Location);
             pressWindow = Location;
@@ -449,6 +520,7 @@ namespace BerryPet
                 dragging = true;
                 hasLastClick = false;
                 Play(lift);
+                audio.React("lift", false);
             }
             Location = new Point(pressWindow.X + dx, pressWindow.Y + dy);
         }
@@ -470,7 +542,7 @@ namespace BerryPet
             if (moved)
             {
                 Location = Constrain(Location, Size, Screen.FromPoint(screenPoint).WorkingArea);
-                Play(love);
+                Respond(love, "land");
             }
             else
             {
@@ -483,15 +555,16 @@ namespace BerryPet
                 if (doubleClick)
                 {
                     hasLastClick = false;
-                    Play(dance);
+                    Respond(dance, "dance");
                 }
                 else
                 {
                     hasLastClick = true;
                     lastClickTime = now;
                     lastClickPosition = screenPoint;
-                    if (active == sleep || e.Y >= ClientSize.Height * 0.55) Play(hello);
-                    else Play(love);
+                    if (active == sleep) Respond(hello, "wake");
+                    else if (e.Y >= ClientSize.Height * 0.55) Respond(hello, "hello");
+                    else Respond(love, "love");
                 }
             }
         }
@@ -555,6 +628,7 @@ namespace BerryPet
                 dance.Dispose();
                 lift.Dispose();
                 walk.Dispose();
+                audio.Dispose();
                 petIcon.Dispose();
             }
             base.Dispose(disposing);

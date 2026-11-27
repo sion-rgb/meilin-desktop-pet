@@ -13,7 +13,12 @@ try {
         '/resource:assets\sleep.gif,sleep.gif', '/resource:assets\love.gif,love.gif',
         '/resource:assets\dance.gif,dance.gif', '/resource:assets\lift.gif,lift.gif',
         '/resource:assets\walk.gif,walk.gif', '/resource:assets\berry.ico,berry.ico',
-        '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll', 'src\BerryPet.cs')
+        '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll',
+        'src\BerryPet.cs', 'src\PetAudio.cs')
+    $audioFiles = Get-ChildItem -LiteralPath 'assets\audio' -Filter '*.wav' -File
+    foreach ($file in $audioFiles) {
+        $arguments += '/resource:assets\audio\' + $file.Name + ',audio.' + $file.Name
+    }
     & $compiler @arguments
     if ($LASTEXITCODE -ne 0) { throw "C# compilation exited with $LASTEXITCODE." }
     Get-Item -LiteralPath 'dist\Meilin-Desktop-Pet.exe' | Select-Object FullName, Length
