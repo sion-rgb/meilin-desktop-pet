@@ -12,8 +12,8 @@ using System.Windows.Forms;
 
 [assembly: AssemblyTitle("莓鈴桌面寵物")]
 [assembly: AssemblyProduct("莓鈴")]
-[assembly: AssemblyDescription("會眨眼、揮手和打瞌睡的草莓少女")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyDescription("會揮手、跳舞、散步和打瞌睡的草莓少女")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace BerryPet
 {
@@ -27,26 +27,87 @@ namespace BerryPet
             bool first;
             using (var singleInstance = new Mutex(false, @"Local\Meilin.BerryPet.0F8D6A98", out first))
             {
-                if (!first)
-                {
-                    IntPtr existing = Native.FindWindow(null, Title);
-                    if (existing != IntPtr.Zero)
-                        Native.PostMessage(existing, Native.RecallPet, IntPtr.Zero, IntPtr.Zero);
-                    return;
-                }
-                Application.EnableVisualStyles();
-                Application.SetCompatibleTextRenderingDefault(false);
+                bool ownsMutex = false;
                 try
                 {
-                    using (var pet = new PetWindow())
-                        Application.Run(pet);
+                    try { ownsMutex = singleInstance.WaitOne(0); }
+                    catch (AbandonedMutexException) { ownsMutex = true; }
+                    if (!ownsMutex)
+                    {
+                        IntPtr running = FindExisting();
+                        if (CloseOlderInstance(running))
+                        {
+                            try { ownsMutex = singleInstance.WaitOne(5000); }
+                            catch (AbandonedMutexException) { ownsMutex = true; }
+                        }
+                        if (!ownsMutex)
+                        {
+                            if (running != IntPtr.Zero)
+                                Native.PostMessage(running, Native.RecallPet, IntPtr.Zero, IntPtr.Zero);
+                            return;
+                        }
+                    }
+                    if (!first)
+                    {
+                        IntPtr running = FindExisting();
+                        if (running != IntPtr.Zero && !CloseOlderInstance(running))
+                        {
+                            Native.PostMessage(running, Native.RecallPet, IntPtr.Zero, IntPtr.Zero);
+                            return;
+                        }
+                    }
+                    Application.EnableVisualStyles();
+                    Application.SetCompatibleTextRenderingDefault(false);
+                    try
+                    {
+                        using (var pet = new PetWindow())
+                            Application.Run(pet);
+                    }
+                    catch (Exception error)
+                    {
+                        MessageBox.Show("莓鈴暫時無法開啟。\n" + error.Message, Title,
+                                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    }
                 }
-                catch (Exception error)
+                finally
                 {
-                    MessageBox.Show("莓鈴暫時無法開啟。\n" + error.Message, Title,
-                                    MessageBoxButtons.OK, MessageBoxIcon.Error);
+                    if (ownsMutex) singleInstance.ReleaseMutex();
                 }
             }
+        }
+
+        private static IntPtr FindExisting()
+        {
+            IntPtr window = IntPtr.Zero;
+            for (int attempt = 0; attempt < 20 && window == IntPtr.Zero; attempt++)
+            {
+                window = Native.FindWindow(null, Title);
+                if (window == IntPtr.Zero) Thread.Sleep(50);
+            }
+            return window;
+        }
+
+        private static bool CloseOlderInstance(IntPtr window)
+        {
+            if (window == IntPtr.Zero) return false;
+            try
+            {
+                uint processId;
+                Native.GetWindowThreadProcessId(window, out processId);
+                using (Process running = Process.GetProcessById((int)processId))
+                {
+                    FileVersionInfo info = running.MainModule.FileVersionInfo;
+                    Version oldVersion;
+                    Version currentVersion = Assembly.GetExecutingAssembly().GetName().Version;
+                    if (info.ProductName != "莓鈴" || !Version.TryParse(info.FileVersion, out oldVersion) ||
+                        oldVersion >= currentVersion)
+                        return false;
+                    return Native.PostMessage(window, 0x0010, IntPtr.Zero, IntPtr.Zero) && running.WaitForExit(5000);
+                }
+            }
+            catch (ArgumentException) { return false; }
+            catch (InvalidOperationException) { return false; }
+            catch (Win32Exception) { return false; }
         }
 
         internal static Stream Resource(string name)
@@ -113,13 +174,20 @@ namespace BerryPet
         private readonly GifClip idle = new GifClip("idle.gif");
         private readonly GifClip hello = new GifClip("hello.gif");
         private readonly GifClip sleep = new GifClip("sleep.gif");
+        private readonly GifClip love = new GifClip("love.gif");
+        private readonly GifClip dance = new GifClip("dance.gif");
+        private readonly GifClip lift = new GifClip("lift.gif");
+        private readonly GifClip walk = new GifClip("walk.gif");
         private readonly Stopwatch clock = new Stopwatch();
+        private readonly Stopwatch lifetime = Stopwatch.StartNew();
+        private readonly Random random = new Random();
         private readonly System.Windows.Forms.Timer timer = new System.Windows.Forms.Timer();
         private readonly ContextMenuStrip menu = new ContextMenuStrip();
         private readonly NotifyIcon tray = new NotifyIcon();
         private readonly ToolStripMenuItem napItem = new ToolStripMenuItem();
         private readonly ToolStripMenuItem pinItem = new ToolStripMenuItem("保持置頂");
         private readonly ToolStripMenuItem sizeMenu = new ToolStripMenuItem("寵物大小");
+        private readonly ToolStripMenuItem autoItem = new ToolStripMenuItem("自由活動");
         private readonly Icon petIcon;
         private readonly Font menuFont = new Font("Microsoft JhengHei UI", 10f);
         private readonly int[] logicalHeights = { 190, 258, 338 };
@@ -132,6 +200,12 @@ namespace BerryPet
         private bool pressed;
         private bool dragging;
         private bool disposed;
+        private bool autoActivities = true;
+        private bool hasLastClick;
+        private int lastClickTime;
+        private Point lastClickPosition;
+        private long nextActivity;
+        private int walkStart, walkEnd, walkDuration;
         private Point pressScreen, pressWindow;
 
         internal PetWindow()
@@ -182,7 +256,19 @@ namespace BerryPet
             menu.ShowCheckMargin = true;
             var greet = new ToolStripMenuItem("揮揮手");
             greet.Click += delegate { Play(hello); };
+            var petHead = new ToolStripMenuItem("摸摸頭");
+            petHead.Click += delegate { Play(love); };
+            var doDance = new ToolStripMenuItem("跳跳舞");
+            doDance.Click += delegate { Play(dance); };
+            var takeWalk = new ToolStripMenuItem("散散步");
+            takeWalk.Click += delegate { StartWalk(); };
             napItem.Click += delegate { Play(active == sleep ? hello : sleep); };
+            autoItem.Click += delegate
+            {
+                autoActivities = !autoActivities;
+                ScheduleActivity();
+                if (!autoActivities && active == walk) Play(idle);
+            };
             string[] labels = { "小巧", "標準", "放大" };
             for (int i = 0; i < labels.Length; i++)
             {
@@ -196,12 +282,14 @@ namespace BerryPet
             home.Click += delegate { Recall(); };
             var exit = new ToolStripMenuItem("離開");
             exit.Click += delegate { Close(); };
-            menu.Items.AddRange(new ToolStripItem[] { greet, napItem, new ToolStripSeparator(),
-                sizeMenu, pinItem, home, new ToolStripSeparator(), exit });
+            menu.Items.AddRange(new ToolStripItem[] { greet, petHead, doDance, takeWalk, napItem,
+                new ToolStripSeparator(), autoItem, sizeMenu, pinItem, home, new ToolStripSeparator(), exit });
             menu.Opening += delegate
             {
+                if (active == walk) Play(idle);
                 napItem.Text = active == sleep ? "叫醒莓鈴" : "小睡一下";
                 pinItem.Checked = TopMost;
+                autoItem.Checked = autoActivities;
                 for (int i = 0; i < sizeMenu.DropDownItems.Count; i++)
                     ((ToolStripMenuItem)sizeMenu.DropDownItems[i]).Checked = (i == sizeChoice);
             };
@@ -220,19 +308,62 @@ namespace BerryPet
             active = clip;
             painted = -1;
             clock.Restart();
+            if (clip == idle) ScheduleActivity();
             if (ready) RenderFrame();
+        }
+
+        private void ScheduleActivity()
+        {
+            nextActivity = lifetime.ElapsedMilliseconds + random.Next(11000, 19001);
+        }
+
+        private void StartWalk()
+        {
+            Rectangle work = Screen.FromRectangle(Bounds).WorkingArea;
+            int minX = work.Left;
+            int maxX = Math.Max(minX, work.Right - Width);
+            int distance = (int)Math.Round(random.Next(85, 151) * dpi / 96.0);
+            int direction = random.Next(2) == 0 ? -1 : 1;
+            int available = direction < 0 ? Left-minX : maxX-Left;
+            if (available < distance / 2) direction = -direction;
+            walkStart = Left;
+            walkEnd = Math.Max(minX, Math.Min(maxX, walkStart + direction * distance));
+            if (Math.Abs(walkEnd-walkStart) < 10)
+            {
+                Play(dance);
+                return;
+            }
+            walkDuration = Math.Max(900, (int)(1000.0 * Math.Abs(walkEnd-walkStart) / (55.0 * dpi / 96.0)));
+            Play(walk);
         }
 
         private void RenderFrame()
         {
             if (!ready || disposed || !IsHandleCreated || active == null) return;
             long elapsed = clock.ElapsedMilliseconds;
-            if (active == hello && elapsed >= hello.Duration)
+            if (active == walk)
             {
-                active = idle;
-                clock.Restart();
-                elapsed = 0;
-                painted = -1;
+                double progress = Math.Min(1.0, (double)elapsed / walkDuration);
+                int x = walkStart + (int)Math.Round((walkEnd-walkStart) * progress);
+                if (Left != x) Location = new Point(x, Top);
+                if (elapsed >= walkDuration)
+                {
+                    Play(idle);
+                    return;
+                }
+            }
+            else if ((active == hello || active == love || active == dance) && elapsed >= active.Duration)
+            {
+                Play(idle);
+                return;
+            }
+            else if (active == idle && autoActivities && !pressed && !menu.Visible &&
+                     lifetime.ElapsedMilliseconds >= nextActivity)
+            {
+                int activity = random.Next(3);
+                if (activity == 0) StartWalk();
+                else Play(activity == 1 ? dance : love);
+                return;
             }
             int remaining;
             int index = active.FrameAt((int)(elapsed % active.Duration), out remaining);
@@ -244,7 +375,7 @@ namespace BerryPet
             }
             if (painted != index)
             {
-                surface.Present(Handle, Location, active.Select(index));
+                surface.Present(Handle, Location, active.Select(index), active == walk && walkEnd < walkStart);
                 painted = index;
             }
             timer.Interval = Math.Max(16, remaining - (int)(clock.ElapsedMilliseconds - elapsed));
@@ -297,6 +428,7 @@ namespace BerryPet
         {
             base.OnMouseDown(e);
             if (e.Button != MouseButtons.Left) return;
+            if (active == walk) Play(idle);
             pressScreen = PointToScreen(e.Location);
             pressWindow = Location;
             pressed = true;
@@ -312,7 +444,12 @@ namespace BerryPet
             int dx = screen.X-pressScreen.X, dy = screen.Y-pressScreen.Y;
             if (!dragging && Math.Abs(dx) < Math.Max(2, SystemInformation.DragSize.Width/2) &&
                 Math.Abs(dy) < Math.Max(2, SystemInformation.DragSize.Height/2)) return;
-            dragging = true;
+            if (!dragging)
+            {
+                dragging = true;
+                hasLastClick = false;
+                Play(lift);
+            }
             Location = new Point(pressWindow.X + dx, pressWindow.Y + dy);
         }
 
@@ -331,15 +468,46 @@ namespace BerryPet
             dragging = false;
             Capture = false;
             if (moved)
+            {
                 Location = Constrain(Location, Size, Screen.FromPoint(screenPoint).WorkingArea);
+                Play(love);
+            }
             else
-                Play(hello);
+            {
+                int now = Environment.TickCount;
+                int sinceLast = unchecked(now-lastClickTime);
+                Size threshold = SystemInformation.DoubleClickSize;
+                bool doubleClick = hasLastClick && sinceLast >= 0 && sinceLast <= SystemInformation.DoubleClickTime &&
+                    Math.Abs(screenPoint.X-lastClickPosition.X) <= threshold.Width/2 &&
+                    Math.Abs(screenPoint.Y-lastClickPosition.Y) <= threshold.Height/2;
+                if (doubleClick)
+                {
+                    hasLastClick = false;
+                    Play(dance);
+                }
+                else
+                {
+                    hasLastClick = true;
+                    lastClickTime = now;
+                    lastClickPosition = screenPoint;
+                    if (active == sleep || e.Y >= ClientSize.Height * 0.55) Play(hello);
+                    else Play(love);
+                }
+            }
         }
 
         protected override void OnMouseCaptureChanged(EventArgs e)
         {
             base.OnMouseCaptureChanged(e);
-            if (!Capture) pressed = false;
+            if (!Capture)
+            {
+                pressed = false;
+                if (dragging)
+                {
+                    dragging = false;
+                    if (active == lift) Play(idle);
+                }
+            }
         }
 
         protected override void WndProc(ref Message message)
@@ -383,6 +551,10 @@ namespace BerryPet
                 idle.Dispose();
                 hello.Dispose();
                 sleep.Dispose();
+                love.Dispose();
+                dance.Dispose();
+                lift.Dispose();
+                walk.Dispose();
                 petIcon.Dispose();
             }
             base.Dispose(disposing);
@@ -429,9 +601,16 @@ namespace BerryPet
             }
         }
 
-        internal void Present(IntPtr window, Point position, Image frame)
+        internal void Present(IntPtr window, Point position, Image frame, bool mirror)
         {
+            GraphicsState state = graphics.Save();
+            if (mirror)
+            {
+                graphics.TranslateTransform(Size.Width, 0);
+                graphics.ScaleTransform(-1, 1);
+            }
             graphics.DrawImage(frame, new Rectangle(Point.Empty, Size), 0, 0, frame.Width, frame.Height, GraphicsUnit.Pixel);
+            graphics.Restore(state);
             graphics.Flush(FlushIntention.Sync);
             var origin = new Point();
             var size = Size;
@@ -471,6 +650,7 @@ namespace BerryPet
         }
 
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] internal static extern IntPtr FindWindow(string cls, string title);
+        [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr window, out uint processId);
         [DllImport("user32.dll", CharSet=CharSet.Unicode)] internal static extern bool PostMessage(IntPtr h, int m, IntPtr w, IntPtr l);
         [DllImport("user32.dll", SetLastError=true)] internal static extern bool UpdateLayeredWindow(IntPtr h, IntPtr dstDc, ref Point dst, ref Size size, IntPtr srcDc, ref Point src, uint key, ref Blend blend, uint flags);
         [DllImport("gdi32.dll", SetLastError=true)] internal static extern IntPtr CreateCompatibleDC(IntPtr dc);

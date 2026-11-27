@@ -63,8 +63,17 @@ def prepare_poses():
                           bump(xx, 371, 35) * bump(yy, 201, 30))
     eye_mask = smooth((eye_mask - 0.11) / 0.22)[:, :, None]
     tiles[1] = np.rint(tiles[0] * (1-eye_mask) + tiles[1] * eye_mask).astype(np.uint8)
+    # The new sheets follow the same four-cell layout as the original.
+    extra_sheet = np.asarray(Image.open(ROOT / "art" / "extra-poses.png").convert("RGBA"))
+    walk_sheet = np.asarray(Image.open(ROOT / "art" / "walk-cycle.png").convert("RGBA"))
+    extras = [clean_tile(extra_sheet[row*h//2:(row+1)*h//2, col*w//2:(col+1)*w//2])
+              for row, col in ((0, 0), (0, 1), (1, 0))]
+    walk = [clean_tile(walk_sheet[row*h//2:(row+1)*h//2, col*w//2:(col+1)*w//2])
+            for row in (0, 1) for col in (0, 1)]
+    tiles += extras + walk
+    anchors = [314, 314, 319, 316, 314, 305, 304, 330, 304, 330, 304]
     prepared = []
-    for tile, ankle in zip(tiles, [314, 314, 319, 316]):
+    for tile, ankle in zip(tiles, anchors):
         # Downsample premultiplied colors to keep the transparent edge clean.
         size = (round(tile.shape[1]*SCALE), round(tile.shape[0]*SCALE))
         small = cv2.resize(premultiply(tile), size, interpolation=cv2.INTER_AREA)
@@ -120,23 +129,63 @@ def animate(poses, kind, index, count):
         lean = -3.8 * math.sin(math.pi*t) + 1.2 * math.sin(3*phase)
         curl = 5.2 * math.sin(2*phase-0.4) * math.sin(math.pi*t)
         hand_angle = 0.32 * math.sin(3*phase-0.8) * math.sin(math.pi*t)
-    else:
+    elif kind == "sleep":
         pose = 3
         stretch = 0.012 * math.sin(phase)
         lean = -2.6 * math.sin(phase)
         curl = 2.1 * math.sin(phase+0.6)
         hop = hand_angle = 0.0
+    elif kind == "love":
+        pose = 4
+        stretch = 0.011 * math.sin(2*phase)
+        lean = 5.0 * math.sin(phase)
+        curl = 3.4 * math.sin(phase+0.5)
+        hop = hand_angle = 0.0
+    elif kind == "dance":
+        pose = 5
+        hop = 13 * math.sin(2*phase)**2
+        stretch = 0.014 * math.sin(2*phase) - 0.012 * math.cos(4*phase)
+        lean = 10 * math.sin(phase) + 2 * math.sin(2*phase)
+        curl = 5.5 * math.sin(phase-0.8)
+        hand_angle = 0.0
+    elif kind == "lift":
+        pose = 6
+        stretch = 0.008 * math.sin(phase)
+        lean = 5 * math.sin(phase)
+        curl = 2.5 * math.sin(phase-0.5)
+        hop = 3 * math.sin(phase)
+        hand_angle = 0.0
+    elif kind == "walk":
+        step = t * 4
+        pose = 7 + int(step)
+        stretch = 0.004 * math.sin(2*phase)
+        lean = 1.5 * math.sin(phase)
+        curl = 1.8 * math.sin(phase-0.4)
+        hop = 3 * math.sin(2*phase)**2
+        hand_angle = 0.0
+    else:
+        raise ValueError("Unknown animation: " + kind)
 
     side = lean * LEVEL**1.65 + curl * (CURL_L-CURL_R) + 0.58*curl*HEM
     rise = hop + (FLOOR-GRID_Y)*stretch + 0.54*curl*(CURL_L+CURL_R)
     if hand_angle:
         side = side - (GRID_Y-HAND_Y)*hand_angle*HAND
         rise = rise - (GRID_X-HAND_X)*hand_angle*HAND
-    warped = cv2.remap(poses[pose], (GRID_X-side).astype(np.float32),
+    source = poses[pose]
+    if kind == "walk":
+        # Blend at the change of step rather than snapping between drawings.
+        blend = smooth(((step % 1)-0.66)/0.34)
+        next_pose = poses[7+(int(step)+1)%4]
+        source = cv2.addWeighted(source, 1-blend, next_pose, blend, 0)
+    elif kind in ("love", "dance"):
+        # Short transitions retain the original idle silhouette at both ends.
+        transition = min(smooth(t/0.1), smooth((1-t)/0.1))
+        source = cv2.addWeighted(poses[0], 1-transition, source, transition, 0)
+    warped = cv2.remap(source, (GRID_X-side).astype(np.float32),
                        (GRID_Y+rise).astype(np.float32), cv2.INTER_LINEAR,
                        borderMode=cv2.BORDER_CONSTANT)
     image = Image.fromarray(unpremultiply(warped))
-    if kind == "hello" or kind == "sleep":
+    if kind in ("hello", "sleep", "love", "dance", "lift"):
         image = add_marks(image, t, kind)
     return image
 
@@ -178,7 +227,17 @@ def add_marks(image, t, kind):
         floating_heart((t-.31)/.58, 328, 174, 32, 59, 9)
         sparkle((t-.19)/.47, 61, 185)
         sparkle((t-.41)/.44, 355, 99)
-    else:
+    elif kind == "love":
+        floating_heart((t-.10)/.68, 312, 174, 28, 90, 13)
+        floating_heart((t-.30)/.65, 340, 174, 19, 68, 8)
+        sparkle((t-.17)/.55, 65, 170)
+    elif kind == "dance":
+        sparkle((t-.08)/.55, 63, 160)
+        sparkle((t-.32)/.55, 343, 135)
+        floating_heart((t-.13)/.69, 316, 179, 23, 75, 9)
+    elif kind == "lift":
+        sparkle((t+.2)%1, 346, 158)
+    elif kind == "sleep":
         for step, amplitude in [(0.0, 9.0), (0.5, 7.3)]:
             u = (t + step) % 1
             life = min(smooth(u/0.21), smooth((1-u)/0.26))
@@ -232,16 +291,20 @@ def main():
     OUT.mkdir(exist_ok=True)
     ASSETS.mkdir(exist_ok=True)
     poses = prepare_poses()
-    palette = make_palette(poses)
+    # Use the original shared palette so the existing GIFs stay reproducible.
+    palette = make_palette(poses[:4])
     clips = {}
-    for kind, count, timing in [("idle",52,80), ("hello",33,60), ("sleep",46,90)]:
+    for kind, count, timing in [("idle",52,80), ("hello",33,60), ("sleep",46,90),
+                                ("love",34,80), ("dance",48,70), ("lift",24,80),
+                                ("walk",32,70)]:
         frames = []
         for index in range(count):
             frame = animate(poses,kind,index,count)
             frames.append((indexed(frame,palette),timing))
         clips[kind] = frames
         write_gif(ASSETS / (kind+".gif"),frames)
-    preview = clips["idle"][24:] + clips["hello"] + clips["idle"][:10] + clips["sleep"] + clips["idle"][:12]
+    preview = (clips["idle"][24:] + clips["hello"] + clips["love"] + clips["dance"] +
+               clips["lift"] + clips["walk"] + clips["sleep"] + clips["idle"][:12])
     write_gif(OUT / "Meilin.gif",preview)
     for name in clips:
         print(name, len(clips[name]), (ASSETS / (name+".gif")).stat().st_size)

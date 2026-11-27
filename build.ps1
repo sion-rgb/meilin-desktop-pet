@@ -10,7 +10,9 @@ try {
     $arguments = @('/nologo', '/target:winexe', '/platform:anycpu', '/optimize+', '/codepage:65001',
         '/out:dist\Meilin-Desktop-Pet.exe', '/win32icon:assets\berry.ico', '/win32manifest:src\berry.manifest',
         '/resource:assets\idle.gif,idle.gif', '/resource:assets\hello.gif,hello.gif',
-        '/resource:assets\sleep.gif,sleep.gif', '/resource:assets\berry.ico,berry.ico',
+        '/resource:assets\sleep.gif,sleep.gif', '/resource:assets\love.gif,love.gif',
+        '/resource:assets\dance.gif,dance.gif', '/resource:assets\lift.gif,lift.gif',
+        '/resource:assets\walk.gif,walk.gif', '/resource:assets\berry.ico,berry.ico',
         '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll', 'src\BerryPet.cs')
     & $compiler @arguments
     if ($LASTEXITCODE -ne 0) { throw "C# compilation exited with $LASTEXITCODE." }

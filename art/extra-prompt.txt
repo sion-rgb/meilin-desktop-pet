@@ -1,0 +1,24 @@
+New expressions and poses
+
+Reference image: art/pose-sheet.png.
+
+Edit the supplied reference artwork into a new 2-by-2 animation pose sheet for the exact same existing girl, Meilin. Match her exact face, the reference's thick brown linework, watercolor-cel rendering, soft pink hair, tied side bunches with large burgundy bows, strawberry beret with green leaves, green collar ribbon, white puff-sleeved blouse, red scalloped pinafore, two cream buttons, socks and red shoes. The new sheet is an animation asset used alongside the original: keep the same 2.3-head childlike chibi proportions, illustration size and color palette. Preserve a genuinely transparent background throughout, with clear transparent gutters between the 4 separate full-body drawings. Every complete figure fits entirely within its own equal square, centred, with no feet or hats cut off and no overlap. No ground, frame, text, labels, particles or speech bubbles.
+
+Top left: shy and delighted, eyes softly closed, rosy cheeks, both hands held against cheeks and elbows out, standing with feet together, cute tiny smile.
+Top right: exuberant happy dance, both hands raised above her shoulders, eyes joyfully closed with a big smile, one foot kicked slightly to side. The hands and hat remain inside the quadrant.
+Bottom left: surprised at being picked up, large round open eyes and a little O-shaped mouth, arms out to both sides, feet dangling together with slightly bent knees; full character visible, do not add any objects.
+Bottom right: walking happily, facing slightly towards the right, one foot forward and one back in an unmistakable walk cycle pose, arms swinging gently, friendly eyes open and smiling.
+Use four drawings of only the exact same original character. Do not invent new clothes, hats, accessories, shadows, backgrounds, or duplicate limbs.
+
+Walking frames
+
+Reference image: art/extra-poses.png.
+
+Create a clean 2 by 2 animated walk-cycle sprite sheet of the SAME strawberry girl from the supplied artwork, for a tiny desktop mascot. Use the BOTTOM RIGHT walking illustration as exact character design reference in ALL four squares. Match the exact original warm outline, cel-shaded pale pink twin-bunch hair and burgundy bows, strawberry beret and green leaves, puff-sleeved white blouse, mint collar ribbon, TWO cream buttons, burgundy red scalloped pinafore, socks, red Mary Jane shoes, eye design and proportions. Identical facial expression, hair, pose orientation and size in every square. All four sprites face towards the viewer's right, in a three-quarter view. Her head and torso remain at almost exactly the same coordinates on every square, with only the lower legs and arms changing to make a clear pleasant walking cycle.
+
+Top left: rightward forward leg stretched in front, opposite leg back, with a relaxed counter-swing of hands.
+Top right: feet passing under her body together in a transition, opposite hands close to her sides.
+Bottom left: opposite foot stretched ahead to the right, first foot behind, opposite swing of the arms.
+Bottom right: feet passing under her body together in the opposite step, both hands relaxed at the sides.
+
+Full body visible inside each of four equal quadrants, same size and centered, a small clear transparent gap all the way around every sprite, feet near bottom of their squares, no extra figures. Actual alpha transparency, no white or colored backgrounds, no shadows, no symbols, no text or dividers.
